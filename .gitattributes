@@ -1,0 +1,5 @@
+# Keep LF in the repository so shell scripts run on Linux/macOS as well as Git Bash on Windows.
+* text=auto eol=lf
+*.gz binary
+*.bin binary
+*.png binary

@@ -325,6 +325,8 @@ final class MirrorController {
             VehicleState.RL_UNLOCKED, VehicleState.RR_UNLOCKED};
     private static final int[] DOOR_AJAR = {VehicleState.DRV_AJAR, VehicleState.PAS_AJAR, VehicleState.RL_AJAR,
             VehicleState.RR_AJAR};
+    /** DOOR_TOUCH_SWITCH zones calibrated on the 23 model (1=FL, 4=FR, 0x10/0x40=rears). */
+    private static final int[] DOOR_ZONE = {1, 4, 0x10, 0x40};
     private static final Side[] DOOR_SIDE = {Side.LEFT, Side.RIGHT, Side.LEFT, Side.RIGHT};
     private static final long DOOR_SHOW_MS = 5000;
     private final boolean[] doorUnlocked = new boolean[4], doorAjar = new boolean[4];
@@ -355,7 +357,8 @@ final class MirrorController {
     private void doors(long now) {
         boolean stopped = vehicle.known(VehicleState.SPEED) && vehicle.speed() < 0.5f;
         for (int i = 0; i < 4; i++) {
-            boolean unlocked = vehicle.on(DOOR_UNLOCKED[i]), ajar = vehicle.on(DOOR_AJAR[i]);
+            boolean unlocked = vehicle.on(DOOR_UNLOCKED[i]);
+            boolean ajar = vehicle.on(DOOR_AJAR[i]) || vehicle.doorAjar(DOOR_ZONE[i]);
             Side side = DOOR_SIDE[i];
             if (doorsSeen && unlocked && !doorUnlocked[i] && !ajar && stopped && config.doorWarn()) {
                 if (pendingSince == 0) pendingSince = now;

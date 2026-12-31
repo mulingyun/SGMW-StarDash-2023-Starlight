@@ -25,7 +25,8 @@ final class ForegroundApp {
             UsageEvents.Event e = new UsageEvents.Event();
             while (events != null && events.hasNextEvent()) {
                 events.getNextEvent(e);
-                if (e.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) current = e.getPackageName();
+                // Renamed ACTIVITY_RESUMED in API 29; same constant value on Android 9.
+                if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) current = e.getPackageName();
             }
             lastQuery = now;
         } catch (RuntimeException ignored) {

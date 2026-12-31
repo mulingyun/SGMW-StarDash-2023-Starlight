@@ -16,7 +16,13 @@ final class Config {
     }
 
     boolean autoStart() { return p.getBoolean("autoStart", true); }
-    boolean hevc() { return p.getBoolean("hevc", true); }
+    /** Keep the local adbd on 127.0.0.1:5557 alive; the whole privileged capture chain depends on it. */
+    boolean adbGuard() { return p.getBoolean("adbGuard", true); }
+    /** Palette: 0 follows the system day/night mode, 1 dark, 2 light. */
+    int theme() { return Math.max(0, Math.min(2, p.getInt("theme", 0))); }
+    /** Locked to H.264: MT8666's HEVC encoder only reaches 640x480 (H.264 handles 1280x960@25),
+     * and RTMP's classic video tag has no HEVC codec id. Ignores any legacy "hevc" preference. */
+    boolean hevc() { return false; }
     int bitrateMbps() { return p.getInt("bitrate", hevc() ? 5 : 8); }
     int quotaGb() { return p.getInt("quotaGb", 32); }
     /** Store finished clips on the USB stick instead of the head unit. */
@@ -24,6 +30,26 @@ final class Config {
     /** Quota on the stick, at most {@code maxGb} (the stick's size less 1 GB); defaults to the maximum. */
     int usbQuotaGb(int maxGb) { return Math.max(1, Math.min(maxGb, p.getInt("usbQuotaGb", maxGb))); }
     boolean infoBar() { return p.getBoolean("infoBar", true); }
+    /** Segment lengths in minutes, kept within the ranges offered on the settings page. */
+    int driveSegmentMin() { return Math.max(1, Math.min(10, p.getInt("driveSegmentMin", 1))); }
+    int parkSegmentMin() { return Math.max(1, Math.min(30, p.getInt("parkSegmentMin", 10))); }
+    /** Read-only LAN HTTP server for playing clips in a browser; off by default. */
+    boolean lanEnabled() { return p.getBoolean("lanEnabled", false); }
+    int lanPort() { return Math.max(1024, Math.min(65535, p.getInt("lanPort", 8080))); }
+    /** Live RTMP push of the main encoder's H.264 stream; off by default. */
+    boolean rtmpEnabled() { return p.getBoolean("rtmpEnabled", false); }
+    /** Full publish URL, e.g. rtmp://192.0.2.1:1935/live/stardash (RFC 5737 documentation address). */
+    String rtmpUrl() { return p.getString("rtmpUrl", "rtmp://192.0.2.1:1935/live/stardash"); }
+    /** Draggable chip showing the recorder state; off hides it. */
+    boolean statusOverlay() { return p.getBoolean("statusOverlay", true); }
+    /** Saved top-left position of the status chip. */
+    int[] statusOverlayPos() {
+        return new int[]{p.getInt("status_win_x", 120), p.getInt("status_win_y", 120)};
+    }
+
+    void putStatusOverlayPos(int x, int y) {
+        p.edit().putInt("status_win_x", x).putInt("status_win_y", y).apply();
+    }
     /** Tags each camera in the recording with 前/后/左/右. */
     boolean camLabels() { return p.getBoolean("camLabels", false); }
 
@@ -76,4 +102,5 @@ final class Config {
 
     void put(String key, boolean v) { p.edit().putBoolean(key, v).apply(); }
     void put(String key, int v) { p.edit().putInt(key, v).apply(); }
+    void put(String key, String v) { p.edit().putString(key, v).apply(); }
 }

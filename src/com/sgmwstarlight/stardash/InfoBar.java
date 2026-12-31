@@ -42,7 +42,7 @@ final class InfoBar {
 
     /**
      * Icon images (assets/bar, drawn at 3x and shown at 36 x 28): one off and one on image per
-     * signal, colours included. Brake and accelerator pedals keep the drawn shapes.
+     * signal, colours included. Only the brake pedal keeps its drawn shape.
      */
     private static final String[] ICONS = {"parking-brake", "auto-hold", "turn-left", "turn-right",
             "position-lights", "low-beam", "high-beam"};
@@ -104,18 +104,11 @@ final class InfoBar {
         pedal(x, 26, 22, v.brake() ? RED : DIM);
         x += 26 + 18;
 
-        // Accelerator pedal: green while pressed, plus 0-100 %.
-        boolean accelKnown = v.known(VehicleState.ACCEL);
-        int accel = accelKnown ? Math.max(0, Math.min(100, Math.round(v.accel()))) : 0;
-        pedal(x, 15, 28, accel > 0 ? GREEN : DIM);
-        x += 15 + 8;
-        x = drawSlot(x, "100%", accelKnown ? accel + "%" : "--", 21, TEXT) + 22;
-
-        // Parking brake, AutoHold, turn signals and lights: icon images, centred where the icon
-        // design puts them, measured from the parking brake.
-        float p = x + 18.5f;
-        icon(EPB, v.epbApplied(), p);
-        icon(AVH, v.autoHold(), p + 50);
+        // Turn signals and lights only. EPB/AutoHold never report usable values, and the VHAL
+        // stops reporting the accelerator pedal as soon as the car moves, so all three are hidden.
+        // p is the old parking-brake anchor minus its 99.5 px offset to the first turn icon;
+        // the following group closes the gap left by the removed accelerator slot.
+        float p = x - 81.0f;
         icon(LEFT, v.leftTurn(), p + 99.5f);
         icon(RIGHT, v.rightTurn(), p + 130.5f);
         icon(POSITION, v.positionLight(), p + 182);

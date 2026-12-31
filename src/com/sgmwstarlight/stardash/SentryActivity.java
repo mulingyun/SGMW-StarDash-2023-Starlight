@@ -20,8 +20,6 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -196,11 +194,19 @@ public final class SentryActivity extends Activity {
 
     private void hideSystemBars() {
         if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController c = getWindow().getInsetsController();
-            if (c != null) {
-                c.hide(WindowInsets.Type.systemBars());
-                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            // Referenced reflectively so this APK compiles against Android 9 (API 28).
+            try {
+                java.lang.reflect.Method m = getWindow().getClass()
+                        .getMethod("setDecorFitsSystemWindows", boolean.class);
+                m.invoke(getWindow(), false);
+                Object c = getWindow().getClass().getMethod("getInsetsController").invoke(getWindow());
+                if (c != null) {
+                    Class<?> types = Class.forName("android.view.WindowInsets$Type");
+                    c.getClass().getMethod("hide", int.class)
+                            .invoke(c, types.getMethod("systemBars").invoke(null));
+                    c.getClass().getMethod("setSystemBarsBehavior", int.class).invoke(c, 1);
+                }
+            } catch (Throwable ignored) {
             }
         } else {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN

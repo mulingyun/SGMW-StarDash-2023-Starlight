@@ -149,7 +149,7 @@ final class Thumbs {
         } finally {
             try {
                 r.release();
-            } catch (IOException | RuntimeException ignored) {
+            } catch (Throwable ignored) {
             }
         }
     }

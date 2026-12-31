@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">行车记录</string>
+    <string name="adb_tap_label">自动启用 ADB</string>
+    <string name="adb_tap_summary">开机后必要时通过「远程升级」工程页开启无线 ADB</string>
+    <string name="adb_tap_description">仅在开机后本机调试端口未启动时，自动打开「远程升级」工程页并开启无线 ADB，随后立即返回桌面。不读取或修改其它应用内容。</string>
 </resources>

@@ -4,7 +4,7 @@ import android.car.hardware.CarPropertyValue;
 
 /** Compile-only stub; the real class is on the head unit's boot classpath (/system/framework/android.car.jar). */
 public class CarPropertyManager {
-    public interface CarPropertyEventCallback {
+    public interface CarPropertyEventListener {
         void onChangeEvent(CarPropertyValue value);
 
         void onErrorEvent(int propId, int zone);
@@ -22,11 +22,11 @@ public class CarPropertyManager {
         throw new RuntimeException("Stub!");
     }
 
-    public boolean registerCallback(CarPropertyEventCallback callback, int propertyId, float updateRateHz) {
+    public boolean registerListener(CarPropertyEventListener listener, int propertyId, float updateRateHz) {
         throw new RuntimeException("Stub!");
     }
 
-    public void unregisterCallback(CarPropertyEventCallback callback) {
+    public void unregisterListener(CarPropertyEventListener listener) {
         throw new RuntimeException("Stub!");
     }
 }

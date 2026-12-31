@@ -116,7 +116,7 @@ final class StatusIconOverlay {
         if (probe != null) return;
         probe = new android.view.View(context);
         probe.setOnApplyWindowInsetsListener((v, insets) -> {
-            setStatusBarVisible(insets.isVisible(android.view.WindowInsets.Type.statusBars()));
+            setStatusBarVisible(insets.getSystemWindowInsetTop() > 0);
             return insets;
         });
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(1, 1,

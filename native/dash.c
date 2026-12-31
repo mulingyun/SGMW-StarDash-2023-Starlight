@@ -7,9 +7,57 @@ typedef EnvTable *Env;
 typedef void *(*DirectAddr)(Env, void *);
 #define ADDR(env, buf) ((unsigned char *)((DirectAddr)(*(env))[230])((env), (buf)))
 
-enum { SRC_STRIDE = 5120, OUT_W = 1280, CAM_ROWS = 960 };
+enum {
+    SRC_STRIDE = 5120,             /* 2560x1920 UYVY mosaic: 2560 pixels * 2 bytes */
+    OUT_W = 1280, CAM_ROWS = 960,
+    BRIDGE_W = 5120, BRIDGE_H = 960,          /* wire frame: four 1280x960 views side by side */
+    CAM_W = 1280, CAM_H = 960,
+    BRIDGE_U = BRIDGE_W * BRIDGE_H,           /* tightly packed Y plane, then U, then V */
+    BRIDGE_V = BRIDGE_U + (BRIDGE_W / 2) * (BRIDGE_H / 2),
+    BRIDGE_UV_STRIDE = BRIDGE_W / 2
+};
+
+/* Wire camera index -> mosaic quadrant (0 front, 1 rear, 2 left, 3 right).
+ * Verified against a captured 5120x960 bridge frame: wire order is
+ * cam0=front, cam1=left, cam2=right, cam3=rear. */
+static const int QUAD_ORDER[4] = {0, 2, 3, 1};
 
 static inline unsigned char clamp8(int v) { return (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+/* 5120x960 YUV_420_888 (Y,U,V planes, pixelStride 1) -> 2560x1920 UYVY mosaic.
+ * One NEON loop handles 16 macropixels = 32 source pixels = 64 output bytes.
+ * Keeping this conversion at the source boundary lets every other kernel and
+ * MirrorController's floating-view maps stay on the original 2025 layout. */
+void Java_com_sgmwstarlight_stardash_Native_repack(Env env, void *cls, void *bridgeBuf, void *mosaicBuf) {
+    const unsigned char *b = ADDR(env, bridgeBuf);
+    unsigned char *out = ADDR(env, mosaicBuf);
+    const unsigned char *yBase = b;
+    const unsigned char *uBase = b + BRIDGE_U;
+    const unsigned char *vBase = b + BRIDGE_V;
+    for (int cam = 0; cam < 4; cam++) {
+        int q = QUAD_ORDER[cam];
+        int qx = (q & 1) * CAM_W, qy = (q / 2) * CAM_H;
+        for (int y = 0; y < CAM_H; y++) {
+            const unsigned char *ys = yBase + (long)y * BRIDGE_W + cam * CAM_W;
+            const unsigned char *us = uBase + (long)(y / 2) * BRIDGE_UV_STRIDE + cam * (CAM_W / 2);
+            const unsigned char *vs = vBase + (long)(y / 2) * BRIDGE_UV_STRIDE + cam * (CAM_W / 2);
+            unsigned char *d = out + (long)(qy + y) * SRC_STRIDE + qx * 2;
+            for (int i = 0; i < CAM_W / 32; i++) {
+                uint8x16x4_t p;
+                uint8x16x2_t yy = vld2q_u8(ys); /* even pixels -> Y0, odd -> Y1 */
+                p.val[0] = vld1q_u8(us);
+                p.val[1] = yy.val[0];
+                p.val[2] = vld1q_u8(vs);
+                p.val[3] = yy.val[1];
+                vst4q_u8(d, p);                /* U, Y0, V, Y1 */
+                ys += 32;
+                us += 16;
+                vs += 16;
+                d += 64;
+            }
+        }
+    }
+}
 
 /* Mosaic to NV12 at 1280x960 (2:1 both ways), then the info bar's rows below it. */
 void Java_com_sgmwstarlight_stardash_Native_frame(Env env, void *cls, void *srcBuf, void *yBuf, int yStride,
@@ -48,6 +96,54 @@ void Java_com_sgmwstarlight_stardash_Native_frame(Env env, void *cls, void *srcB
         const unsigned char *b = barUv + (long)r * OUT_W;
         unsigned char *uv = uvOut + (long)(CAM_ROWS / 2 + r) * uvStride;
         for (int i = 0; i < OUT_W; i += 16) vst1q_u8(uv + i, vld1q_u8(b + i));
+    }
+}
+
+/* Mosaic to planar I420 (Y, U, V separately), with the info bar appended.
+ * Some MTK encoders negotiate three single-byte-stride chroma planes even when
+ * COLOR_FormatYUV420Flexible is requested; filling only Y + interleaved UV leaves V
+ * at zero and makes the whole recording green. */
+void Java_com_sgmwstarlight_stardash_Native_framePlanar(Env env, void *cls, void *srcBuf, void *yBuf, int yStride,
+                                                        void *uBuf, int uStride, void *vBuf, int vStride,
+                                                        void *barBuf, int barRows) {
+    const unsigned char *src = ADDR(env, srcBuf);
+    unsigned char *yOut = ADDR(env, yBuf), *uOut = ADDR(env, uBuf), *vOut = ADDR(env, vBuf);
+    for (int row = 0; row < CAM_ROWS; row++) {
+        const unsigned char *s = src + (long)row * 2 * SRC_STRIDE;
+        unsigned char *y = yOut + (long)row * yStride;
+        int chroma = (row & 1) == 0;
+        unsigned char *u = uOut + (long)(row / 2) * uStride;
+        unsigned char *v = vOut + (long)(row / 2) * vStride;
+        for (int i = 0; i < 80; i++) {
+            uint8x16x4_t p = vld4q_u8(s);
+            vst1q_u8(y, p.val[1]);
+            if (chroma) {
+                vst1_u8(u, vmovn_u16(vreinterpretq_u16_u8(p.val[0])));
+                vst1_u8(v, vmovn_u16(vreinterpretq_u16_u8(p.val[2])));
+                u += 8;
+                v += 8;
+            }
+            s += 64;
+            y += 16;
+        }
+    }
+    if (barBuf == 0 || barRows <= 0) return;
+    /* Bar layout: barRows rows of Y (1280 each), then barRows/2 rows of interleaved UV. */
+    const unsigned char *bar = ADDR(env, barBuf);
+    for (int r = 0; r < barRows; r++) {
+        const unsigned char *b = bar + (long)r * OUT_W;
+        unsigned char *y = yOut + (long)(CAM_ROWS + r) * yStride;
+        for (int i = 0; i < OUT_W; i += 16) vst1q_u8(y + i, vld1q_u8(b + i));
+    }
+    const unsigned char *barUv = bar + (long)barRows * OUT_W;
+    for (int r = 0; r < barRows / 2; r++) {
+        const unsigned char *b = barUv + (long)r * OUT_W;
+        unsigned char *u = uOut + (long)(CAM_ROWS / 2 + r) * uStride;
+        unsigned char *v = vOut + (long)(CAM_ROWS / 2 + r) * vStride;
+        for (int i = 0; i < OUT_W; i += 2) {
+            u[i / 2] = b[i];
+            v[i / 2] = b[i + 1];
+        }
     }
 }
 

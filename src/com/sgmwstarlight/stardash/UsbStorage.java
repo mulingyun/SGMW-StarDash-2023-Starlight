@@ -76,7 +76,12 @@ final class UsbStorage {
                 boolean rw = Environment.MEDIA_MOUNTED.equals(state);
                 if (!rw && !Environment.MEDIA_MOUNTED_READ_ONLY.equals(state)) continue;
                 anyMounted = true;
-                File dir = v.getDirectory();
+                File dir = null;
+                try {
+                    Object p = StorageVolume.class.getMethod("getPath").invoke(v);
+                    if (p instanceof String) dir = new File((String) p);
+                } catch (Throwable ignored) {
+                }
                 if (dir == null && v.getUuid() != null) dir = new File("/storage/" + v.getUuid());
                 if (!rw || dir == null || found != null) continue;
                 StatFs s = new StatFs(dir.getPath());

@@ -28,6 +28,14 @@ public final class RecorderService extends Service {
     static final String ACTION_BSD_SOUND = "com.sgmwstarlight.stardash.BSD_SOUND";
     /** Debug: checks the root shell used for formatting the USB stick (read-only commands). */
     static final String ACTION_ROOT_TEST = "com.sgmwstarlight.stardash.ROOT_TEST";
+    /** Debug: forces one AdbGuard startup pass and logs the local adbd state. */
+    static final String ACTION_ADB_CHECK = "com.sgmwstarlight.stardash.ADB_CHECK";
+    /** Debug: runs the engineering-UI tap flow once, without rebooting the car. */
+    static final String ACTION_ADB_TAP = "com.sgmwstarlight.stardash.ADB_TAP";
+    /** Debug / manual recovery: redeploys the capture hook (injector + camera wake-up). */
+    static final String ACTION_CAPTURE_FULL = "com.sgmwstarlight.stardash.CAPTURE_FULL";
+    /** Debug: turn RTMP push on/off and optionally set the URL, without touching the UI. */
+    static final String ACTION_RTMP = "com.sgmwstarlight.stardash.RTMP";
     static volatile RecorderService instance;
 
     Config config;
@@ -38,6 +46,9 @@ public final class RecorderService extends Service {
     private final DvrStatusBar statusIcon = new DvrStatusBar();
     private final Handler main = new Handler(Looper.getMainLooper());
     private StatusIconOverlay overlayIcon;
+    private RecordStatusOverlay statusOverlay;
+    private LanVideoServer lan;
+    private int lanPort;
     private final WallpaperMode wallpaper = new WallpaperMode();
     private ForegroundApp foreground;
     private int tickCount;
@@ -55,6 +66,7 @@ public final class RecorderService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Ui.apply(this); // palette follows the system day/night mode
         instance = this;
         config = new Config(this);
         vehicle = new VehicleState();
@@ -74,6 +86,7 @@ public final class RecorderService extends Service {
         startForeground(1, notification.build());
 
         overlayIcon = new StatusIconOverlay(this);
+        statusOverlay = new RecordStatusOverlay(this, config);
         wallpaper.start(this);
         foreground = new ForegroundApp(this);
         statusIcon.start(this, () -> {
@@ -101,7 +114,16 @@ public final class RecorderService extends Service {
                         : StatusIconOverlay.State.RECORDING;
                 boolean checkFront = (tickCount++ % 4) == 0; // about once a second
                 if (checkFront) UsbStorage.refresh(RecorderService.this);
+                if ((tickCount % 5) == 0) CaptureSupervisor.ensure(RecorderService.this, false);
+                if ((tickCount % 240) == 0) AdbGuard.ensure(RecorderService.this, false); // ~60 s
+                if ((tickCount % 4) == 0) { // ~1 s: picks up settings changes
+                    recorder.refreshRtmp();
+                    refreshLan();
+                }
                 boolean usbIcon = UsbStorage.iconShown;
+                boolean chipOn = config.statusOverlay();
+                String chipText = overlayText();
+                int chipColor = overlayColor();
                 main.post(() -> {
                     // Fixed spot left of the usual six icons; SystemUI's USB icon pushes the group one slot left.
                     // (Reading the status bar to follow every icon was tried and dropped: too slow to follow
@@ -113,12 +135,20 @@ public final class RecorderService extends Service {
                         overlayIcon.setTint(home && (mode == 0 || mode == 1) ? mode : -1);
                     }
                     overlayIcon.show(overlayState);
+                    statusOverlay.update(chipOn, chipText, chipColor);
                 });
                 barHandler.postDelayed(this, 250);
             }
         });
 
         new Thread(() -> {
+            // Keep our accessibility service enabled across reboots; appending it does not touch
+            // the factory voice service and needs no root channel.
+            AdbTapService.ensureEnabled(this);
+            // Must run before anything that needs RootShell: if adbd is down, recover it first,
+            // otherwise the capture hook, auto-grant and signal fallback would all fail on boot.
+            AdbGuard.ensureBlocking(this);
+            CaptureSupervisor.ensure(this, true); // own frida hook + injector, no third-party bridge
             // Permissions missing (e.g. installed without the README's grant step): fix them through
             // the head unit's own adb before the first file is opened.
             Permissions.autoGrant(this);
@@ -154,6 +184,59 @@ public final class RecorderService extends Service {
     void setRecording(boolean on) {
         config.prefs().edit().putBoolean("recordingOn", on).apply();
         recorder.setRecording(on);
+    }
+
+    /** Short text and dot colour for the draggable status chip. */
+    private String overlayText() {
+        if (!recorder.recordingWanted()) return "已暂停";
+        if (!recorder.sourceOk) return "等待画面";
+        if (!recorder.encoding) return "启动中";
+        if (!recorder.lastError.isEmpty()) return "录制异常";
+        if (recorder.mode == Recorder.Mode.EVENT) return "事件录制";
+        if (recorder.mode == Recorder.Mode.PARKING) return "停车监控";
+        return "录制中";
+    }
+
+    private int overlayColor() {
+        if (!recorder.recordingWanted()) return Ui.SUB;
+        if (!recorder.sourceOk || !recorder.encoding) return Ui.AMBER;
+        if (!recorder.lastError.isEmpty() || recorder.mode != Recorder.Mode.PARKING) return Ui.RED;
+        return Ui.GREEN;
+    }
+
+    /** Applies the settings-page switch immediately instead of waiting for the next poll. */
+    void refreshStatusOverlay() {
+        if (statusOverlay == null) return;
+        main.post(() -> statusOverlay.update(config.statusOverlay(), overlayText(), overlayColor()));
+    }
+
+    /** Applies the RTMP switch / URL immediately (also used by the adb debug action). */
+    void refreshRtmp() {
+        if (recorder != null) recorder.refreshRtmp();
+    }
+
+    /** Actual listening port of the LAN server, or 0 when it is not running. */
+    synchronized int lanPortRunning() {
+        return lan != null && lan.isRunning() ? lanPort : 0;
+    }
+
+    /** Idempotent start/stop of the LAN playback server, matching the settings switch. */
+    synchronized void refreshLan() {
+        boolean want = config.lanEnabled();
+        int port = config.lanPort();
+        if (!want || port != lanPort) {
+            if (lan != null) {
+                lan.stop();
+                lan = null;
+            }
+            lanPort = 0;
+        }
+        if (want && lan == null) {
+            LanVideoServer s = new LanVideoServer(port);
+            s.start();
+            lan = s;
+            lanPort = port;
+        }
     }
 
     private void updateNotification() {
@@ -226,11 +309,34 @@ public final class RecorderService extends Service {
             int seconds = intent.getIntExtra("seconds", 3);
             mirror.blindSpot.testSound("RIGHT".equals(side) ? MirrorController.Side.RIGHT : MirrorController.Side.LEFT,
                     seconds * 1000L);
+        } else if (ACTION_RTMP.equals(action) && intent != null) {
+            // adb shell am startservice -n com.sgmwstarlight.stardash/.RecorderService
+            //     -a com.sgmwstarlight.stardash.RTMP --ez on true --es url rtmp://192.0.2.1:1935/live/stardash
+            if (intent.hasExtra("url")) config.put("rtmpUrl", intent.getStringExtra("url"));
+            if (intent.hasExtra("on")) config.put("rtmpEnabled", intent.getBooleanExtra("on", false));
+            refreshRtmp();
+            Log.i("StarDash", "rtmp action -> " + config.rtmpEnabled() + " " + config.rtmpUrl());
         } else if (ACTION_ROOT_TEST.equals(action)) {
             new Thread(() -> {
                 RootShell.Result r = RootShell.run("id -u; sm list-volumes public; ls /system/bin/newfs_msdos", 20);
                 Log.i("StarDash", "root test " + r.code + ": " + r.out.replace("\n", " | "));
             }).start();
+        } else if (ACTION_ADB_CHECK.equals(action)) {
+            // adb shell am startservice -n com.sgmwstarlight.stardash/.RecorderService
+            //     -a com.sgmwstarlight.stardash.ADB_CHECK
+            new Thread(() -> {
+                AdbGuard.ensureBlocking(this);
+                Log.i("StarDash", "adb check -> " + AdbGuard.status());
+            }).start();
+        } else if (ACTION_ADB_TAP.equals(action)) {
+            // adb shell am startservice -n com.sgmwstarlight.stardash/.RecorderService
+            //     -a com.sgmwstarlight.stardash.ADB_TAP
+            AdbTapService.ensureEnabled(this);
+            Log.i("StarDash", "adb tap action -> " + AdbTapService.forceOnce());
+        } else if (ACTION_CAPTURE_FULL.equals(action)) {
+            // adb shell am startservice -n com.sgmwstarlight.stardash/.RecorderService
+            //     -a com.sgmwstarlight.stardash.CAPTURE_FULL
+            Log.i("StarDash", "capture full action -> " + CaptureSupervisor.ensure(this, true));
         } else if (ACTION_IC_BACKLIGHT.equals(action) && intent != null) {
             // Debug, cluster backlight only: adb shell am startservice -n com.sgmwstarlight.stardash/.RecorderService
             //     -a com.sgmwstarlight.stardash.IC_BACKLIGHT --ei value 1   (1 = dimming closed, 2..11 = level 1..10)
@@ -247,14 +353,28 @@ public final class RecorderService extends Service {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        refreshTheme();
+    }
+
+    /** Re-applies the palette to the service-owned views after a day/night or settings change. */
+    void refreshTheme() {
+        Ui.apply(this);
         // Day/night switch: reload so the icon matches the other status bar icons.
         if (overlayIcon != null) overlayIcon.refresh();
+        if (statusOverlay != null) statusOverlay.applyTheme();
     }
 
     @Override
     public void onDestroy() {
         statusIcon.update(DvrStatusBar.CLOSED);
-        main.post(() -> overlayIcon.remove());
+        main.post(() -> {
+            overlayIcon.remove();
+            if (statusOverlay != null) statusOverlay.remove();
+        });
+        if (lan != null) {
+            lan.stop();
+            lan = null;
+        }
         mirror.stop();
         recorder.stop();
         vehicle.stop();

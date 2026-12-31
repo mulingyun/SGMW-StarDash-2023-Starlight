@@ -1,6 +1,7 @@
 package com.sgmwstarlight.stardash;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -10,14 +11,57 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Shared look: dark surfaces, one accent colour, rounded cards. */
+/** Shared look: rounded cards and one accent colour, in a palette that follows the system day/night mode. */
 final class Ui {
-    static final int BG = Color.rgb(11, 14, 19), CARD = Color.rgb(21, 26, 33), CARD2 = Color.rgb(30, 36, 45),
-            TEXT = Color.rgb(233, 237, 242), SUB = Color.rgb(138, 148, 163), LINE = Color.rgb(40, 47, 58),
-            GREEN = Color.rgb(61, 220, 151), RED = Color.rgb(255, 77, 79), AMBER = Color.rgb(255, 184, 0),
-            BLUE = Color.rgb(77, 166, 255);
+    static int BG, CARD, CARD2, TEXT, SUB, LINE, GREEN, RED, AMBER, BLUE;
+
+    static {
+        dark(); // default before apply() is called (head units normally run dark)
+    }
 
     private Ui() {
+    }
+
+    /** Applies the chosen theme; mode 0 follows Configuration.uiMode (undefined night flag stays dark). */
+    static void apply(Context c) {
+        int mode = new Config(c).theme();
+        if (mode == 1) {
+            dark();
+            return;
+        }
+        if (mode == 2) {
+            light();
+            return;
+        }
+        int night = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (night == Configuration.UI_MODE_NIGHT_NO) light();
+        else dark();
+    }
+
+    private static void dark() {
+        BG = Color.rgb(11, 14, 19);
+        CARD = Color.rgb(21, 26, 33);
+        CARD2 = Color.rgb(30, 36, 45);
+        TEXT = Color.rgb(233, 237, 242);
+        SUB = Color.rgb(138, 148, 163);
+        LINE = Color.rgb(40, 47, 58);
+        GREEN = Color.rgb(61, 220, 151);
+        RED = Color.rgb(255, 77, 79);
+        AMBER = Color.rgb(255, 184, 0);
+        BLUE = Color.rgb(77, 166, 255);
+    }
+
+    private static void light() {
+        BG = Color.rgb(245, 247, 250);
+        CARD = Color.rgb(255, 255, 255);
+        CARD2 = Color.rgb(232, 238, 246);
+        TEXT = Color.rgb(24, 29, 38);
+        SUB = Color.rgb(94, 104, 120);
+        LINE = Color.rgb(210, 218, 229);
+        GREEN = Color.rgb(22, 158, 103);
+        RED = Color.rgb(210, 48, 50);
+        AMBER = Color.rgb(176, 118, 0);
+        BLUE = Color.rgb(30, 110, 220);
     }
 
     static GradientDrawable round(int color, float radius) {

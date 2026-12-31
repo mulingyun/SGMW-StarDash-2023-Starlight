@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only needed to tap the factory "remote upgrade" engineering page after boot. Events are
+     restricted to that package; gestures are dispatched on demand, never in the background. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagReportViewIds"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:notificationTimeout="200"
+    android:packageNames="com.carota.sgmw"
+    android:description="@string/adb_tap_description"
+    android:summary="@string/adb_tap_summary" />

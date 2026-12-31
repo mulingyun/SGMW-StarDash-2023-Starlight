@@ -88,7 +88,7 @@ final class Permissions {
 
     private static boolean usageAllowed(Context c) {
         AppOpsManager ops = c.getSystemService(AppOpsManager.class);
-        return ops == null || ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(),
+        return ops == null || ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(),
                 c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
     }
 

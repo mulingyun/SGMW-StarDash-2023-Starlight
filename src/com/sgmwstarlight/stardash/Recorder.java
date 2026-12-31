@@ -19,14 +19,15 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Capture thread: shared mosaic -> NV12 (+ info bar) -> hardware encoders.
- * The main encoder runs at full frame rate all the time: 1-minute driving segments, and while parked a
- * pre-roll ring that becomes the start of a motion event file, so events are 25 fps from the first frame.
- * While parked a second encoder takes a few frames a second for the 10-minute time-lapse segments.
+ * The main encoder runs at full frame rate all the time: configurable-length driving segments, and
+ * while parked a pre-roll ring that becomes the start of a motion event file, so events are 25 fps
+ * from the first frame. While parked a second encoder takes a few frames a second for time-lapse
+ * segments. Driving and time-lapse segment lengths are user settings, applied live via
+ * refreshSegments(); event clips keep a fixed 2-minute ceiling.
  */
 final class Recorder {
     private static final String TAG = "StarDash";
     static final int OUT_W = 1280, CAM_H = 960;
-    private static final long DRIVE_SEGMENT_MS = 60_000, PARK_SEGMENT_MS = 600_000, EVENT_MAX_MS = 120_000;
     private static final long EVENT_COOLDOWN_MS = 30_000;
     private static final long PREROLL_US = 5_000_000, PARK_SYNC_US = 2_000_000;
     /** Extra ring length so the pre-roll can start on a keyframe (the main encoder makes one a second). */
@@ -38,10 +39,19 @@ final class Recorder {
 
     enum Mode { DRIVE, PARKING, EVENT }
 
+    /** Segment lengths in ms, refreshed live from the settings page; defaults match the old constants. */
+    private volatile long driveSegmentMs = 60_000, parkSegmentMs = 600_000;
+    /** Event clips stay at the original fixed ceiling. */
+    private static final long EVENT_MAX_MS = 120_000;
+
     private final Config config;
     private final VehicleState vehicle;
     private final InfoBar bar;
     private final AvmSource source = new AvmSource(15);
+
+    /** Optional live RTMP branch fed from the main encoder's drain thread. */
+    private volatile RtmpPublisher rtmp;
+    private String rtmpUrl = "";
 
     private volatile boolean running, recordingWanted;
     private Thread captureThread;
@@ -52,6 +62,7 @@ final class Recorder {
         final ArrayDeque<long[]> tags = new ArrayDeque<>(); // {ptsUs, modeOrdinal, break}
         final BlockingQueue<Sample> queue = new ArrayBlockingQueue<>(240);
         Thread drain, writer;
+        boolean formatLogged;
     }
 
     /** Full frame rate: driving files, parking pre-roll, event files. */
@@ -61,6 +72,8 @@ final class Recorder {
     private long lapseRetryMs;
     private boolean hevc;
     private int outH;
+    /** Encoder height of the running main stream, used by the RTMP metadata. */
+    static volatile int liveHeight = CAM_H + InfoBar.H;
 
     // Status for the UI
     volatile Mode mode = Mode.DRIVE;
@@ -96,6 +109,46 @@ final class Recorder {
         this.config = config;
         this.vehicle = vehicle;
         this.bar = bar;
+        refreshSegments();
+    }
+
+    /** Applies changed segment lengths without restarting the encoder (writers read these each frame). */
+    void refreshSegments() {
+        driveSegmentMs = config.driveSegmentMin() * 60_000L;
+        parkSegmentMs = config.parkSegmentMin() * 60_000L;
+    }
+
+    /**
+     * Starts, restarts or stops the RTMP branch to match the settings page. Idempotent, so it can be
+     * called from the service's 1-second poll. RTMP's classic video tag has no HEVC codec id, so the
+     * publisher stays off while H.265 is selected (local recording is unchanged).
+     */
+    synchronized void refreshRtmp() {
+        boolean want = config.rtmpEnabled() && !config.hevc();
+        String url = config.rtmpUrl();
+        if (!want || !url.equals(rtmpUrl)) {
+            if (rtmp != null) {
+                rtmp.stop();
+                rtmp = null;
+            }
+            rtmpUrl = "";
+        }
+        if (want && rtmp == null) {
+            RtmpPublisher p = new RtmpPublisher(url);
+            rtmp = p;
+            rtmpUrl = url;
+            p.start();
+            Log.i(TAG, "rtmp enabled -> " + url);
+        }
+    }
+
+    /** Short status text for the settings page / logcat. */
+    String rtmpStatus() {
+        RtmpPublisher p = rtmp;
+        if (p == null) return config.rtmpEnabled() && config.hevc() ? "需先切换为 H.264" : "未启用";
+        if (p.isReady()) return "推流中";
+        String e = p.lastError();
+        return e.isEmpty() ? "连接中" : e;
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -117,6 +170,10 @@ final class Recorder {
             }
         }
         captureThread = null;
+        if (rtmp != null) {
+            rtmp.stop();
+            rtmp = null;
+        }
     }
 
     void setRecording(boolean on) {
@@ -282,7 +339,7 @@ final class Recorder {
             long ptsUs = nowNs / 1000;
             if (main.codec != null) {
                 boolean brk = false;
-                long minute = System.currentTimeMillis() / DRIVE_SEGMENT_MS;
+                long minute = System.currentTimeMillis() / driveSegmentMs;
                 if (mode == Mode.DRIVE && minute != lastMinute) {
                     if (lastMinute >= 0) {
                         brk = true;
@@ -370,15 +427,38 @@ final class Recorder {
         }
         Image.Plane[] planes = image.getPlanes();
         ByteBuffer barNv12 = config.infoBar() ? bar.ready() : null;
-        Native.frame(frame.duplicate(), planes[0].getBuffer(), planes[0].getRowStride(), planes[1].getBuffer(),
-                planes[1].getRowStride(), barNv12 == null ? null : barNv12.duplicate(), barNv12 == null ? 0 : InfoBar.H);
-        if (config.camLabels()) {
-            CamLabels.drawNv12(planes[0].getBuffer(), planes[0].getRowStride(), planes[1].getBuffer(), planes[1].getRowStride());
+        int chromaH = outH / 2;
+        int size;
+        if (planes.length >= 3 && planes[1].getPixelStride() == 1 && planes[2].getPixelStride() == 1) {
+            // MTK may negotiate YUV420Planar (I420) even with COLOR_FormatYUV420Flexible.
+            Native.framePlanar(frame.duplicate(), planes[0].getBuffer(), planes[0].getRowStride(),
+                    planes[1].getBuffer(), planes[1].getRowStride(), planes[2].getBuffer(), planes[2].getRowStride(),
+                    barNv12 == null ? null : barNv12.duplicate(), barNv12 == null ? 0 : InfoBar.H);
+            if (config.camLabels()) {
+                CamLabels.drawPlanar(planes[0].getBuffer(), planes[0].getRowStride(),
+                        planes[1].getBuffer(), planes[1].getRowStride(), planes[2].getBuffer(), planes[2].getRowStride());
+            }
+            size = planes[0].getRowStride() * outH + (planes[1].getRowStride() + planes[2].getRowStride()) * chromaH;
+        } else {
+            Native.frame(frame.duplicate(), planes[0].getBuffer(), planes[0].getRowStride(), planes[1].getBuffer(),
+                    planes[1].getRowStride(), barNv12 == null ? null : barNv12.duplicate(), barNv12 == null ? 0 : InfoBar.H);
+            if (config.camLabels()) {
+                CamLabels.drawNv12(planes[0].getBuffer(), planes[0].getRowStride(), planes[1].getBuffer(), planes[1].getRowStride());
+            }
+            size = planes[0].getRowStride() * outH + planes[1].getRowStride() * chromaH;
+        }
+        if (!e.formatLogged) {
+            e.formatLogged = true;
+            Log.i(TAG, "encoder planes: imageFormat=" + image.getFormat() + " count=" + planes.length
+                    + " p0=" + planes[0].getRowStride() + "/" + planes[0].getPixelStride()
+                    + " p1=" + planes[1].getRowStride() + "/" + planes[1].getPixelStride()
+                    + (planes.length > 2 ? " p2=" + planes[2].getRowStride() + "/" + planes[2].getPixelStride() : "")
+                    + " bytes=" + size);
         }
         synchronized (e.tags) {
             e.tags.add(new long[]{ptsUs, m.ordinal(), brk ? 1 : 0});
         }
-        codec.queueInputBuffer(index, 0, Math.min(capacity, planes[0].getRowStride() * outH * 3 / 2), ptsUs, 0);
+        codec.queueInputBuffer(index, 0, Math.min(capacity, size), ptsUs, 0);
         return true;
     }
 
@@ -388,6 +468,7 @@ final class Recorder {
         if ((isMain ? lapse : main).codec == null) {
             hevc = config.hevc();
             outH = config.infoBar() ? CAM_H + InfoBar.H : CAM_H;
+            liveHeight = outH;
         }
         int full = config.bitrateMbps() * 1_000_000;
         // The encoder budgets bits per second of input time, so at 3 frames a second it would spend the whole
@@ -504,6 +585,10 @@ final class Recorder {
                 s.brk = tag != null && tag[2] == 1;
                 s.csd = csd;
                 if (!e.queue.offer(s)) Log.w(TAG, "writer queue full, frame dropped");
+                if (e == main) {
+                    RtmpPublisher p = rtmp;
+                    if (p != null) p.offer(s.data, s.ptsUs, s.key, s.csd);
+                }
             }
             c.releaseOutputBuffer(index, false);
         }
@@ -572,7 +657,7 @@ final class Recorder {
             if (w != null) {
                 long wall = System.currentTimeMillis();
                 if (curMode == Mode.EVENT) due = wall - segStartWall >= EVENT_MAX_MS;
-                if (curMode == Mode.DRIVE) due = wall - segStartWall >= DRIVE_SEGMENT_MS + 5000; // safety net
+                if (curMode == Mode.DRIVE) due = wall - segStartWall >= driveSegmentMs + 5000; // safety net
             }
             boolean eventStart = s.mode == Mode.EVENT && curMode != Mode.EVENT;
             if (w == null || eventStart || (s.key && (s.mode != curMode || pendingBreak || due))) {
@@ -626,7 +711,7 @@ final class Recorder {
         currentFile = lapseFile;
     }
 
-    /** Time-lapse stream: 10-minute parking files played back at 25 fps. */
+    /** Time-lapse stream: parking files of the configured length, played back at 25 fps. */
     private void lapseWriterLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE);
         Mp4Writer w = null;
@@ -640,7 +725,7 @@ final class Recorder {
             }
             if (s == Sample.END) break;
             if (s == null) continue;
-            boolean due = w != null && (lapseLockRequested || System.currentTimeMillis() - segStartWall >= PARK_SEGMENT_MS);
+            boolean due = w != null && (lapseLockRequested || System.currentTimeMillis() - segStartWall >= parkSegmentMs);
             if (w == null || (s.key && due)) {
                 if (w == null && !s.key) continue;
                 boolean lock = lapseLockRequested;

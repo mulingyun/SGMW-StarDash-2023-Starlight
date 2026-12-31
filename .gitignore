@@ -9,5 +9,13 @@ third_party/
 *.keystore
 *.jks
 
+# Local vehicle diagnostics (raw VHAL dumps from ad-hoc probes)
+stardash_probe_*.txt
+stardash_vhal_*.txt
+
+# Local scratch / test captures
+*.h264
+*.log
+
 # macOS
 .DS_Store

@@ -19,6 +19,13 @@ import java.util.Locale;
 final class Storage {
     static final File ROOT = new File("/storage/emulated/0/StarDash");
     static final String DRIVE = "Drive", PARKING = "Parking", EVENT = "Event", LOCKED = "Locked";
+    /**
+     * Extension for newly written clips. The trailing ".1" has no MIME mapping, so MediaStore and
+     * the head unit's stock player do not index these files as video. StarDash's own scanner still
+     * accepts both this and the legacy ".mp4", so existing recordings stay visible/prunable.
+     */
+    static final String EXT = ".mp4.1";
+    private static final String LEGACY_EXT = ".mp4";
     private static final long MIN_FREE = 2L << 30;
     private static final File LOCAL_VOLUME = new File("/storage/emulated/0");
     /** StarDash/ on the mounted USB stick, or null; set by UsbStorage.refresh. */
@@ -58,9 +65,9 @@ final class Storage {
                 suffix = "";
         }
         dir.mkdirs();
-        File f = new File(dir, stamp + suffix + ".mp4");
+        File f = new File(dir, stamp + suffix + EXT);
         int n = 1;
-        while (f.exists()) f = new File(dir, stamp + suffix + "_" + (n++) + ".mp4");
+        while (f.exists()) f = new File(dir, stamp + suffix + "_" + (n++) + EXT);
         return f;
     }
 
@@ -134,7 +141,7 @@ final class Storage {
     static long usedBytes(File root) {
         long used = 0;
         List<File> files = new ArrayList<>();
-        walk(root, files, ".mp4");
+        walkClips(root, files);
         for (File f : files) used += f.length();
         return used;
     }
@@ -189,8 +196,22 @@ final class Storage {
 
     private static void collect(File dir, String type, List<Clip> out) {
         List<File> files = new ArrayList<>();
-        walk(dir, files, ".mp4");
+        walkClips(dir, files);
         for (File f : files) out.add(new Clip(f, type));
+    }
+
+    /** Finished clips written before the ".1" change are still counted, listed and pruned. */
+    static boolean isClip(String name) {
+        return name.endsWith(EXT) || name.endsWith(LEGACY_EXT);
+    }
+
+    private static void walkClips(File dir, List<File> out) {
+        File[] items = dir.listFiles();
+        if (items == null) return;
+        for (File f : items) {
+            if (f.isDirectory()) walkClips(f, out);
+            else if (isClip(f.getName())) out.add(f);
+        }
     }
 
     private static void walk(File dir, List<File> out, String suffix) {

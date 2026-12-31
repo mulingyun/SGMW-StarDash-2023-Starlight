@@ -11,8 +11,15 @@ final class Native {
     private Native() {
     }
 
+    /** Repacks a 5120x960 YUV_420_888 bridge frame into the 2560x1920 UYVY mosaic layout. */
+    static native void repack(ByteBuffer bridge, ByteBuffer mosaic);
+
     /** Mosaic to NV12 1280x960, then copies {@code barRows} rows of bar (Y block then UV block) below it. */
     static native void frame(ByteBuffer src, ByteBuffer y, int yStride, ByteBuffer uv, int uvStride, ByteBuffer bar, int barRows);
+
+    /** Mosaic to planar I420 (Y/U/V), then copies the info bar's Y/U/V rows below it. */
+    static native void framePlanar(ByteBuffer src, ByteBuffer y, int yStride, ByteBuffer u, int uStride,
+                                   ByteBuffer v, int vStride, ByteBuffer bar, int barRows);
 
     static native void rgbaToNv12(ByteBuffer rgba, ByteBuffer out, int w, int h);
 

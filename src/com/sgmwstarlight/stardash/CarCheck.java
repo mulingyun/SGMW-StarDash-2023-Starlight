@@ -5,8 +5,8 @@ import java.io.File;
 import java.io.InputStreamReader;
 
 /**
- * Whether this is the head unit the app was built for (2025 Wuling Starlight): Qualcomm trinket
- * platform, vehicle model 510C, and the F511C build of the factory system apps.
+ * Whether this is the 2023 Wuling Starlight 150 head unit (MT8666 / MT6771, Android 9).
+ * All three markers were confirmed by read-only probing of the actual vehicle.
  */
 final class CarCheck {
     private static Boolean supported;
@@ -16,11 +16,11 @@ final class CarCheck {
 
     static synchronized boolean isSupported() {
         if (supported == null) {
-            boolean platform = "trinket".equals(getprop("ro.board.platform"));
-            boolean model = getprop("persist.vendor.sgmw.vehicle.model").startsWith("510C");
-            boolean build = new File("/system/priv-app/SGMWSystemUI_F511C").exists()
-                    || new File("/system/app/Hvac_F511C").exists();
-            supported = platform && model && build;
+            boolean platform = "mt6771".equals(getprop("ro.board.platform"));
+            boolean camera = "1".equals(getprop("avm.cam.status"));
+            boolean build = new File("/system/priv-app/SGMWInnerAvm").exists()
+                    || new File("/system/bin/avm3d_service").exists();
+            supported = platform && camera && build;
         }
         return supported;
     }

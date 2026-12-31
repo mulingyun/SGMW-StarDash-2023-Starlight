@@ -4,16 +4,21 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.inputmethod.EditorInfo;
+import android.text.InputType;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -36,6 +41,7 @@ public final class MainActivity extends Activity {
     private boolean permissionsAsked;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private FrameLayout content;
+    private View rootView;
     private final TextView[] nav = new TextView[SHOW_SIGNALS ? 4 : 3];
     private int page = -1;
     private Runnable pageTicker;
@@ -43,15 +49,31 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.apply(this); // palette follows the system day/night mode
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setStatusBarColor(Ui.BG);
         getWindow().setNavigationBarColor(Ui.BG);
         RecorderService.start(this, null);
+        // Debug entry point, since some Android builds refuse `am startservice` on a non-exported
+        // service: adb shell am start -n com.sgmwstarlight.stardash/.MainActivity
+        //     --ez rtmp true --es rtmpUrl rtmp://192.0.2.1:1935/live/stardash
+        Intent launched = getIntent();
+        if (launched != null && (launched.hasExtra("rtmp") || launched.hasExtra("rtmpUrl") || launched.hasExtra("lan"))) {
+            Config dbg = new Config(this);
+            if (launched.hasExtra("rtmpUrl")) dbg.put("rtmpUrl", launched.getStringExtra("rtmpUrl"));
+            if (launched.hasExtra("rtmp")) dbg.put("rtmpEnabled", launched.getBooleanExtra("rtmp", false));
+            if (launched.hasExtra("lan")) dbg.put("lanEnabled", launched.getBooleanExtra("lan", false));
+            Log.i("StarDash", "launch extras -> rtmp=" + dbg.rtmpEnabled() + " " + dbg.rtmpUrl()
+                    + " lan=" + dbg.lanEnabled());
+        }
 
         LinearLayout root = new LinearLayout(this);
+        rootView = root;
         root.setOrientation(LinearLayout.HORIZONTAL);
         root.setBackgroundColor(Ui.BG);
-        root.setFitsSystemWindows(true);
+        // Keep the whole functional area clear of the head unit's status bar and left sidebar.
+        root.setFitsSystemWindows(false);
+        root.setPadding(100, 100, 0, 0);
 
         LinearLayout side = new LinearLayout(this);
         side.setOrientation(LinearLayout.VERTICAL);
@@ -75,7 +97,32 @@ public final class MainActivity extends Activity {
         content.setPadding(8, 28, 32, 28);
         root.addView(content, Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         setContentView(root);
-        show(0);
+        // Debug: --ei page 2 opens the settings page directly on devices that block input injection.
+        Intent dbg = getIntent();
+        int dbgPage = dbg == null ? 0 : dbg.getIntExtra("page", 0);
+        show(dbgPage >= 0 && dbgPage < (SHOW_SIGNALS ? 4 : 3) ? dbgPage : 0);
+    }
+
+    /** uiMode is in configChanges, so rebuild the page in the new palette instead of restarting. */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyThemeNow();
+    }
+
+    /** Reloads the palette and rebuilds the current page (uiMode is in configChanges). */
+    private void applyThemeNow() {
+        Ui.apply(this);
+        getWindow().setStatusBarColor(Ui.BG);
+        getWindow().setNavigationBarColor(Ui.BG);
+        if (rootView != null) rootView.setBackgroundColor(Ui.BG);
+        RecorderService svc = RecorderService.instance;
+        if (svc != null) svc.refreshTheme();
+        int p = page;
+        if (p >= 0) {
+            page = -1;
+            show(p);
+        }
     }
 
     @Override
@@ -1091,15 +1138,28 @@ public final class MainActivity extends Activity {
 
         LinearLayout rec = section(col, "录制");
         switchRow(rec, "开机自动录制", "车机启动后自动开始录制", cfg.autoStart(), v -> cfg.put("autoStart", v));
-        choiceRow(rec, "视频编码", "H.265 体积约小 40%，车机和主流手机都能播放", new String[]{"H.265", "H.264"},
-                cfg.hevc() ? 0 : 1, i -> {
-                    cfg.put("hevc", i == 0);
-                    cfg.put("bitrate", i == 0 ? 5 : 8);
-                    restart.run();
+        switchRow(rec, "自动启用 ADB", "开机检查本机调试端口 5557，必要时通过「远程升级」工程页开启，保证取流与授权可用",
+                cfg.adbGuard(), v -> cfg.put("adbGuard", v));
+        TextView adbState = Ui.text(this, "", 14, Ui.SUB, false);
+        rec.addView(adbState, Ui.margins(Ui.lp(-1, -2), 16, 0, 0, 12));
+        choiceRow(rec, "界面主题", "跟随系统昼夜模式，或固定深色 / 浅色",
+                new String[]{"跟随系统", "深色", "浅色"}, cfg.theme(), (IntSink) i -> {
+                    cfg.put("theme", i);
+                    applyThemeNow();
                 });
+        choiceRow(rec, "视频编码", "固定 H.264（23款跑不动H.265）",
+                new String[]{"H.265", "H.264"}, 1, (IntCheck) i -> i == 1);
         stepRow(rec, "码率", "Mbps，越高越清晰、文件越大", cfg.bitrateMbps(), 2, 12, 1, v -> {
             cfg.put("bitrate", v);
             restart.run();
+        });
+        stepRow(rec, "行车分段时长", "分钟，每段行车录像的长度；按整点对齐切段", cfg.driveSegmentMin(), 1, 10, 1, v -> {
+            cfg.put("driveSegmentMin", v);
+            if (s != null) s.recorder.refreshSegments();
+        });
+        stepRow(rec, "缩时分段时长", "分钟，停车缩时录影每段的长度", cfg.parkSegmentMin(), 1, 30, 1, v -> {
+            cfg.put("parkSegmentMin", v);
+            if (s != null) s.recorder.refreshSegments();
         });
         switchRow(rec, "烧录车辆状态", "视频下方显示时间、车速、档位、灯光等", cfg.infoBar(), v -> {
             cfg.put("infoBar", v);
@@ -1107,7 +1167,47 @@ public final class MainActivity extends Activity {
         });
         switchRow(rec, "烧录摄像头位置", "四路画面左上角标出前、后、左、右，并录进视频", cfg.camLabels(),
                 v -> cfg.put("camLabels", v));
+        switchRow(rec, "录制状态悬浮窗", "显示状态小窗；位置自动保存，点击打开应用",
+                cfg.statusOverlay(), v -> {
+                    cfg.put("statusOverlay", v);
+                    if (s != null) s.refreshStatusOverlay();
+                });
         storageRows(rec, cfg);
+
+        LinearLayout live = section(col, "实时推流");
+        switchRow(live, "RTMP 实时推流", "把主编码器的 H.264 画面同步推到 RTMP 服务器；不影响本地录像",
+                cfg.rtmpEnabled(), v -> {
+                    cfg.put("rtmpEnabled", v);
+                    if (s != null) s.refreshRtmp();
+                });
+        urlRow(live, cfg);
+        TextView rtmpState = Ui.text(this, "", 14, Ui.SUB, false);
+        live.addView(rtmpState, Ui.margins(Ui.lp(-1, -2), 16, 0, 0, 12));
+        LinearLayout lan = section(col, "局域网播放");
+        switchRow(lan, "局域网播放录像", "只读 HTTP 服务，同一局域网用浏览器查看并播放录像",
+                cfg.lanEnabled(), v -> {
+                    cfg.put("lanEnabled", v);
+                    if (s != null) s.refreshLan();
+                });
+        TextView lanState = Ui.text(this, "", 14, Ui.SUB, false);
+        lan.addView(lanState, Ui.margins(Ui.lp(-1, -2), 16, 0, 0, 12));
+        tick(() -> {
+            if (page != 2 || isFinishing()) return;
+            RecorderService svc = RecorderService.instance;
+            rtmpState.setText("推流状态：" + (svc == null ? "服务未启动" : svc.recorder.rtmpStatus()));
+            adbState.setText("本机 ADB：" + AdbGuard.status() + "；工程模式通道：" + AdbTapService.status());
+            int port = svc == null ? 0 : svc.lanPortRunning();
+            if (port == 0) {
+                lanState.setText("未启动");
+            } else {
+                StringBuilder addr = new StringBuilder();
+                for (String ip : LanVideoServer.localIps()) {
+                    if (addr.length() > 0) addr.append("  或  ");
+                    addr.append("http://").append(ip).append(":").append(port).append("/");
+                }
+                lanState.setText("访问地址：" + (addr.length() == 0 ? "未获取到局域网 IP" : addr.toString()));
+            }
+        }, 1000);
 
         LinearLayout park = section(col, "停车监控");
         switchRow(park, "启用停车监控", "挂 P 挡一段时间后转为缩时录影 + 画面变动录制", cfg.parking(), v -> cfg.put("parking", v));
@@ -1203,9 +1303,10 @@ public final class MainActivity extends Activity {
             stepRow(rec, "存储配额", "GB，最多 " + max + " GB（U盘容量减 1 GB），超出后自动删除最旧的未锁定片段",
                     cfg.usbQuotaGb(max), 1, max, max <= 16 ? 1 : 4, v -> cfg.put("usbQuotaGb", v));
         } else {
-            stepRow(rec, "存储配额", "GB，超出后自动删除最旧的未锁定片段", cfg.quotaGb(), 8, 64, 4, v -> cfg.put("quotaGb", v));
+            stepRow(rec, "存储配额", "GB，超出后自动删除最旧的未锁定片段", cfg.quotaGb(), 2, 64, 2, v -> cfg.put("quotaGb", v));
         }
-        rec.addView(Ui.text(this, usb ? "行车每 1 分钟一段，录完后转存到 U盘/StarDash" : "行车每 1 分钟一段，存放在 内部存储/StarDash",
+        String segmentHint = "行车每 " + cfg.driveSegmentMin() + " 分钟一段，";
+        rec.addView(Ui.text(this, usb ? segmentHint + "录完后转存到 U盘/StarDash" : segmentHint + "存放在 内部存储/StarDash",
                 14, Ui.SUB, false), Ui.margins(Ui.lp(-1, -2), 0, 12, 0, 0));
     }
 
@@ -1270,6 +1371,39 @@ public final class MainActivity extends Activity {
         row.addView(texts, Ui.lp(0, -2, 1));
         card.addView(row);
         return row;
+    }
+
+    /** Editable publish URL; saving reconnects the publisher immediately. */
+    private void urlRow(LinearLayout card, Config cfg) {
+        LinearLayout row = rowBase(card, "推流地址", "rtmp://主机:端口/应用/流名；修改后立即重连");
+        EditText edit = new EditText(this);
+        edit.setText(cfg.rtmpUrl());
+        edit.setSingleLine(true);
+        edit.setTextSize(16);
+        edit.setTextColor(Ui.TEXT);
+        edit.setBackground(Ui.round(Ui.CARD2, 10));
+        edit.setPadding(20, 8, 20, 8);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        edit.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        Runnable save = () -> {
+            String v = edit.getText().toString().trim();
+            if (v.isEmpty() || v.equals(cfg.rtmpUrl())) return;
+            cfg.put("rtmpUrl", v);
+            RecorderService svc = RecorderService.instance;
+            if (svc != null) svc.refreshRtmp();
+        };
+        edit.setOnEditorActionListener((v, action, ev) -> {
+            if (action == EditorInfo.IME_ACTION_DONE) {
+                save.run();
+                v.clearFocus();
+                return true;
+            }
+            return false;
+        });
+        edit.setOnFocusChangeListener((v, has) -> {
+            if (!has) save.run();
+        });
+        row.addView(edit, Ui.lp(440, -2));
     }
 
     private void switchRow(LinearLayout card, String title, String sub, boolean on, BoolSink sink) {

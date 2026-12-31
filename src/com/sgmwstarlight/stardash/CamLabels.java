@@ -104,6 +104,39 @@ final class CamLabels {
         }
     }
 
+    /** Same tags for three-plane I420 encoder inputs (U and V in separate planes). */
+    static void drawPlanar(ByteBuffer y, int yStride, ByteBuffer u, int uStride, ByteBuffer v, int vStride) {
+        Tag[] all = tags();
+        for (int q = 0; q < all.length; q++) {
+            Tag t = all[q];
+            int x0 = (q % 2) * CAM_W + MARGIN, y0 = (q / 2) * CAM_H + MARGIN;
+            for (int row = 0; row < t.h; row++) {
+                int base = (y0 + row) * yStride + x0;
+                int k = row * t.w;
+                for (int col = 0; col < t.w; col++, k++) {
+                    int a = t.alpha[k];
+                    if (a == 0) continue;
+                    int at = base + col;
+                    int old = y.get(at) & 0xff;
+                    y.put(at, (byte) ((old * (255 - a) + (t.luma[k] & 0xff) * a + 127) / 255));
+                }
+            }
+            for (int row = 0; row < t.h / 2; row++) {
+                int uy = (y0 / 2 + row) * uStride + x0 / 2;
+                int vy = (y0 / 2 + row) * vStride + x0 / 2;
+                int k = row * (t.w / 2);
+                for (int col = 0; col < t.w / 2; col++, k++) {
+                    int a = t.uvAlpha[k];
+                    if (a == 0) continue;
+                    int cu = uy + col, cv = vy + col;
+                    int cuVal = u.get(cu) & 0xff, cvVal = v.get(cv) & 0xff;
+                    u.put(cu, (byte) ((cuVal * (255 - a) + 128 * a + 127) / 255));
+                    v.put(cv, (byte) ((cvVal * (255 - a) + 128 * a + 127) / 255));
+                }
+            }
+        }
+    }
+
     /** Draws the tags on the in-app preview (the same 2x2 mosaic at any size). */
     static void drawPreview(Bitmap b) {
         Canvas c = new Canvas(b);
